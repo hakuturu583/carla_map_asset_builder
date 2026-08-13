@@ -109,6 +109,38 @@ uv run pytest
 
 テストはDockerを必要としません（メタデータ生成・staging・docker引数組み立てを検証）。
 
+## リリース (PyPI)
+
+GitHub Actions による自動リリースを備えています(`simple_lanelet2` / `tier4/splatsim` 方式)。
+
+**日常的な流れ:**
+
+1. PR を作り、`release:major` / `release:minor` / `release:patch` のいずれか **1つ** をラベル付けする
+2. その PR を `main` にマージする
+3. `release.yml` が自動で:
+   - `tools/bump_version.py` で `pyproject.toml` と `__init__.py` のバージョンを上げる
+   - `vX.Y.Z` タグを打って GitHub Release を作成
+   - テスト再実行 → sdist/wheel ビルド → **PyPI へ公開**
+
+**その他の入口:**
+
+- `v*` タグを手動 push → そのタグを直接ビルド・公開(hotfix 用)
+- `workflow_dispatch`(手動実行)→ ビルドのみ、公開はしない(リハーサル)
+
+**初回のみ必要な PyPI 側設定(Trusted Publishing):**
+
+API トークンは使いません。PyPI の Publishing 設定で pending publisher を1度だけ登録します。
+
+| 項目 | 値 |
+| --- | --- |
+| owner | `hakuturu583` |
+| repository | `carla_map_asset_builder` |
+| workflow | `release.yml` |
+| environment | `pypi` |
+
+この登録が済むまで publish ステップは失敗し、wheel は artifact として残ります
+(=リポジトリ外の明示的な設定なしには何も PyPI に届かない、という安全な向き)。
+
 ## 拡張
 
 新しいCARLAバージョンをサポートする場合:

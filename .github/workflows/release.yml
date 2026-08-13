@@ -1,0 +1,238 @@
+# リリースを切って PyPI に公開する。simple_lanelet2 / tier4/splatsim の方式を踏襲。
+#
+# 入口は3つ。日常的に使うのは1つ目:
+#
+#   main への push   自動リリース機構。マージされた PR に `release:major|minor|patch`
+#                    ラベルがちょうど1つ付いていれば、`release` ジョブがバージョンを
+#                    上げ、`vX.Y.Z` タグを打ち、そのタグをビルドして公開する。
+#   v* タグの push   手動で切ったタグ(hotfix 等)を直接ビルド・公開する。
+#                    `release` ジョブはスキップされる。
+#   workflow_dispatch  タグを打たず公開もせず、成果物のビルドだけ確認する(リハーサル)。
+#
+# 公開を別ワークフロー(on: push: tags)ではなくこのファイルの後続ジョブで行うのは
+# 意図的。自動リリースのタグは GITHUB_TOKEN で push されるため、そのタグ push では
+# 新しいワークフローが起動しない。手動タグなら起動するが、両方の経路を1ファイルに
+# まとめておけば信頼すべき場所が1つで済む。
+#
+# PyPI 認証は Trusted Publishing。このリポジトリの secrets に API トークンは無い。
+# PyPI 側で一度だけ設定する:
+#   Publishing -> add a pending publisher /
+#   owner `hakuturu583`, repository `carla_map_asset_builder`,
+#   workflow `release.yml`, environment `pypi`
+# それが無いうちは publish ステップが失敗し、wheel は artifact として残る
+# (=リポジトリ外の明示的な設定なしには何も PyPI に届かない、という正しい向き)。
+#
+# PyPI はバージョンを差し替えられないので、CI が緑だったことを信じず、ここで
+# タグ済みコミットに対してテストを再実行する。
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # マージ済み PR のラベルを読み、あればバージョンを上げてタグを push する。
+  # main への push でのみ動く。タグ push / 手動実行ではスキップされ、そのままビルドへ。
+  release:
+    name: cut the release tag
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      bump: ${{ steps.pr.outputs.bump }}
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - name: read the release label off the merged PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          pr_json=$(gh api repos/${{ github.repository }}/commits/${{ github.sha }}/pulls \
+            --jq '.[0] // empty' 2>/dev/null || true)
+          if [ -z "$pr_json" ]; then
+            echo "No PR associated with this push -- nothing to release"
+            echo "bump=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          labels=$(echo "$pr_json" | jq -r '[.labels[].name] | join(",")')
+          bump=none
+          count=0
+          for lvl in major minor patch; do
+            if echo ",$labels," | grep -q ",release:${lvl},"; then
+              bump=$lvl
+              count=$((count + 1))
+            fi
+          done
+          if [ "$count" -gt 1 ]; then
+            echo "::error::More than one release label on the PR -- pick exactly one"
+            exit 1
+          fi
+          echo "bump=${bump}" >> "$GITHUB_OUTPUT"
+          echo "Resolved bump level: ${bump}"
+
+      - uses: actions/checkout@v4
+        if: steps.pr.outputs.bump != 'none'
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: bump pyproject and __init__ together
+        if: steps.pr.outputs.bump != 'none'
+        id: bump
+        run: |
+          set -euo pipefail
+          next=$(python3 tools/bump_version.py "${{ steps.pr.outputs.bump }}")
+          echo "next=${next}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${next}" >> "$GITHUB_OUTPUT"
+          echo "Bumped to ${next} (${{ steps.pr.outputs.bump }})"
+
+      - name: fail if the tag already exists
+        if: steps.pr.outputs.bump != 'none'
+        run: |
+          if git rev-parse "refs/tags/${{ steps.bump.outputs.tag }}" >/dev/null 2>&1; then
+            echo "Tag ${{ steps.bump.outputs.tag }} already exists" >&2
+            exit 1
+          fi
+
+      - name: commit, tag and push
+        if: steps.pr.outputs.bump != 'none'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pyproject.toml src/carla_map_asset_builder/__init__.py
+          git commit -m "chore(release): ${{ steps.bump.outputs.tag }}"
+          git tag -a "${{ steps.bump.outputs.tag }}" -m "Release ${{ steps.bump.outputs.tag }}"
+          git push origin "HEAD:main"
+          git push origin "${{ steps.bump.outputs.tag }}"
+
+      - name: GitHub release with generated notes
+        if: steps.pr.outputs.bump != 'none'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.bump.outputs.tag }}" \
+            --title "${{ steps.bump.outputs.tag }}" \
+            --generate-notes
+
+  # 3つの入口それぞれについて、どのコミットをビルドし公開してよいかを1か所で決める。
+  # release がスキップされたとき(タグ push / 手動)でも動く。
+  resolve:
+    name: resolve what to build
+    needs: [release]
+    if: always()
+    runs-on: ubuntu-latest
+    outputs:
+      proceed: ${{ steps.r.outputs.proceed }}
+      ref: ${{ steps.r.outputs.ref }}
+      publish: ${{ steps.r.outputs.publish }}
+      version: ${{ steps.r.outputs.version }}
+    steps:
+      - id: r
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          BUMP: ${{ needs.release.outputs.bump }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          proceed=false; publish=false; ref="$REF_NAME"
+          if [ "$EVENT" = "push" ] && [[ "$REF" == refs/tags/v* ]]; then
+            # 手動で切ったタグ: ビルドして公開する。
+            proceed=true; publish=true; ref="$REF_NAME"
+          elif [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            # 自動リリース経路: タグが切られたときだけビルド・公開する。
+            if [ "$BUMP" != "none" ] && [ -n "$TAG" ]; then
+              proceed=true; publish=true; ref="$TAG"
+            fi
+          elif [ "$EVENT" = "workflow_dispatch" ]; then
+            # リハーサル: 成果物をビルドするだけで公開しない。
+            proceed=true; publish=false; ref="$REF_NAME"
+          fi
+          version=""
+          if [ "$publish" = true ]; then version="${ref#v}"; fi
+          echo "proceed=$proceed" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "event=$EVENT ref=$ref proceed=$proceed publish=$publish version=$version"
+
+  verify:
+    name: test the tagged commit
+    needs: [resolve]
+    if: needs.resolve.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.ref }}
+      - uses: astral-sh/setup-uv@v5
+
+      # resolve が既に `v` を落としているので、ここで再度落とすとタグ規約の二重実装になる。
+      - name: the version in the tag must be the version in the package
+        if: needs.resolve.outputs.publish == 'true'
+        run: |
+          PKG=$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)
+          echo "tag=$TAG pyproject=$PKG"
+          test "$TAG" = "$PKG"
+        env:
+          TAG: ${{ needs.resolve.outputs.version }}
+
+      - name: install and test
+        run: |
+          uv sync --extra dev
+          uv run pytest -q
+
+  build:
+    name: build sdist + wheel
+    needs: [resolve, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.ref }}
+      - uses: astral-sh/setup-uv@v5
+      # 純Pythonなので単一ジョブで sdist + wheel の両方をビルドする
+      - name: build
+        run: uv build --out-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+  publish:
+    name: publish to PyPI
+    needs: [resolve, build]
+    if: needs.resolve.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/carla-map-asset-builder
+    permissions:
+      id-token: write   # Trusted Publishing; secrets にトークンは持たない。
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - run: ls -l dist
+
+      # metadata が壊れていると PyPI は OIDC 成功後に拒否するので、先に確認しておく。
+      - name: check the metadata before uploading
+        run: pipx run twine check --strict dist/*
+
+      # PyPI は既存ファイルの差し替えは拒否するが新規追加は受け付けるので、再実行で
+      # 前回失敗分だけを補える。
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true

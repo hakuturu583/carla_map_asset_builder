@@ -1,0 +1,48 @@
+# Pull request と main への push で、テストとパッケージのビルド健全性を確認する。
+# ここが緑であることがリリースの前提。ただし PyPI にはバージョンを差し替えられない
+# ため、release.yml 側でもタグ済みコミットに対して同じテストを再実行する。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: test (py${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # requires-python = ">=3.10" の下限と、開発機のバージョンをカバーする
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: install (with dev extras)
+        run: uv sync --extra dev
+      - name: pytest
+        run: uv run pytest -q
+
+  build:
+    name: build sdist + wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      # 純Pythonパッケージなので uv build 一発で sdist と wheel の両方が出る
+      - name: build
+        run: uv build --out-dir dist
+      # PyPI は metadata が壊れた成果物を(OIDC 成功後に)拒否するので、
+      # ここで先に twine check して、失敗のコストをゼロにしておく
+      - name: twine check
+        run: uvx twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
