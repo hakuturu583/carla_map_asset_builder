@@ -167,10 +167,26 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "event=$EVENT ref=$ref proceed=$proceed publish=$publish version=$version"
 
+  # 伝播チェック用の一時ジョブ。resolve の出力が下流に届いているかを always() で必ず見る。
+  # 確認後に削除する。
+  debug-outputs:
+    needs: [resolve]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "proceed=[${{ needs.resolve.outputs.proceed }}]"
+          echo "publish=[${{ needs.resolve.outputs.publish }}]"
+          echo "ref=[${{ needs.resolve.outputs.ref }}]"
+          echo "version=[${{ needs.resolve.outputs.version }}]"
+          echo "resolve.result=[${{ needs.resolve.result }}]"
+
   verify:
     name: test the tagged commit
     needs: [resolve]
-    if: needs.resolve.outputs.proceed == 'true'
+    # release ジョブがスキップされると、その下流(resolve 経由)にスキップが伝播する。
+    # !cancelled() で if を必ず評価させ、upstream 失敗時は result で弾く。
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.proceed == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -196,6 +212,7 @@ jobs:
   build:
     name: build sdist + wheel
     needs: [resolve, verify]
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -213,7 +230,9 @@ jobs:
   publish:
     name: publish to PyPI
     needs: [resolve, build]
-    if: needs.resolve.outputs.publish == 'true'
+    # build 成功かつ resolve が publish を許可したときだけ。!cancelled() で
+    # 伝播スキップを避けつつ、build 失敗時は result で弾いて誤公開を防ぐ。
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.resolve.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     environment:
       name: pypi
