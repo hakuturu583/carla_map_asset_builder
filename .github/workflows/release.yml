@@ -167,20 +167,6 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "event=$EVENT ref=$ref proceed=$proceed publish=$publish version=$version"
 
-  # 伝播チェック用の一時ジョブ。resolve の出力が下流に届いているかを always() で必ず見る。
-  # 確認後に削除する。
-  debug-outputs:
-    needs: [resolve]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
-          echo "proceed=[${{ needs.resolve.outputs.proceed }}]"
-          echo "publish=[${{ needs.resolve.outputs.publish }}]"
-          echo "ref=[${{ needs.resolve.outputs.ref }}]"
-          echo "version=[${{ needs.resolve.outputs.version }}]"
-          echo "resolve.result=[${{ needs.resolve.result }}]"
-
   verify:
     name: test the tagged commit
     needs: [resolve]
