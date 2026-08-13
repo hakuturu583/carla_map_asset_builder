@@ -10,8 +10,57 @@ import tempfile
 from pathlib import Path
 
 from . import docker_runner
-from .models import BuildRequest
+from .models import BuildRequest, MapAsset
 from .versions import get_ingestor
+
+# 遅延importせず、循環importを避けるためここで定数を直接持たない
+DEFAULT_CARLA_VERSION = "0.9.16"
+
+
+def build_map(
+    *,
+    fbx: str | Path,
+    xodr: str | Path | None = None,
+    name: str | None = None,
+    package: str | None = None,
+    image: str,
+    output_dir: str | Path = "./dist",
+    carla_version: str = DEFAULT_CARLA_VERSION,
+    carla_root: str = "/home/carla/carla",
+    use_carla_materials: bool = True,
+    extra_docker_args: list[str] | None = None,
+    dry_run: bool = False,
+) -> list[Path]:
+    """1つのマップ(fbx[+xodr])をビルドする高レベルAPI。
+
+    CLIと同等の操作をPythonから直接呼び出せる便利関数。
+    細かく制御したい場合は BuildRequest を組み立てて build() を使う。
+
+    Returns:
+        生成物ファイルパスの一覧(dry_run時は空)。
+    """
+    fbx_path = Path(fbx)
+    map_name = name or fbx_path.stem
+    package_name = package or map_name
+
+    request = BuildRequest(
+        package_name=package_name,
+        maps=[
+            MapAsset(
+                name=map_name,
+                fbx=fbx_path,
+                xodr=Path(xodr) if xodr is not None else None,
+                use_carla_materials=use_carla_materials,
+            )
+        ],
+        output_dir=Path(output_dir),
+        image=image,
+        carla_version=carla_version,
+        carla_root=carla_root,
+        extra_docker_args=list(extra_docker_args or []),
+        dry_run=dry_run,
+    )
+    return build(request)
 
 
 def build(request: BuildRequest) -> list[Path]:

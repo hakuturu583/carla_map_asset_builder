@@ -53,6 +53,47 @@ uv run carla-asset-builder build --fbx mymap.fbx --xodr mymap.xodr \
   --image carla-build:0.9.16 --dry-run
 ```
 
+## Python APIとして使う
+
+CLIと同じ操作をPythonから直接呼び出せます。
+
+```python
+from carla_map_asset_builder import build_map
+
+artifacts = build_map(
+    fbx="path/to/mymap.fbx",
+    xodr="path/to/mymap.xodr",   # 省略可
+    name="mymap",                # 省略時はfbxのファイル名
+    image="carla-build:0.9.16",  # cook可能なCARLAビルドイメージ
+    output_dir="./dist",
+    dry_run=False,
+)
+# artifacts: 生成された .tar.gz などのパス一覧 (list[pathlib.Path])
+```
+
+より細かく制御したい場合は `BuildRequest` を組み立てて `build()` を呼びます
+（複数マップを1パッケージにまとめる等）。
+
+```python
+from pathlib import Path
+from carla_map_asset_builder import BuildRequest, MapAsset, build
+
+request = BuildRequest(
+    package_name="my_pkg",
+    maps=[
+        MapAsset(name="town01", fbx=Path("town01.fbx"), xodr=Path("town01.xodr")),
+        MapAsset(name="town02", fbx=Path("town02.fbx"), xodr=Path("town02.xodr")),
+    ],
+    output_dir=Path("./dist"),
+    image="carla-build:0.9.16",
+    carla_version="0.9.16",
+)
+artifacts = build(request)
+```
+
+公開シンボル: `build_map`, `build`, `BuildRequest`, `MapAsset`, `get_ingestor`,
+`SUPPORTED_CARLA_VERSIONS`, `DEFAULT_CARLA_VERSION`。
+
 ## 動作の流れ
 
 1. 引数から `Import/` レイアウト(fbx / xodr / `<package>.json`)を一時ディレクトリに生成
