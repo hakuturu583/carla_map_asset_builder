@@ -1,0 +1,75 @@
+# carla-map-asset-builder
+
+Docker内のCARLAを使って、fbx + OpenDRIVE(.xodr) から
+CARLAマップパッケージ(`.tar.gz`)をビルドするCLIツールです。
+
+- 必要なファイル(fbx / xodr)は**引数で渡す**
+- CARLAが読むメタデータJSONは**引数から自動生成**（ユーザーはJSONを意識しない）
+- まずは **CARLA 0.9.16** をサポート
+
+## 前提
+
+アセットのcook(取り込み)にはUnreal Engineを含む
+**ソースビルド済みのCARLA Dockerイメージ**が必要です。
+公式ランタイムイメージ `carlasim/carla:0.9.16` 単体ではcookできません。
+cook可能なイメージ名を `--image` で渡してください。
+
+## セットアップ
+
+```bash
+uv sync --extra dev
+```
+
+## 使い方
+
+```bash
+uv run carla-asset-builder build \
+  --fbx path/to/mymap.fbx \
+  --xodr path/to/mymap.xodr \
+  --image <cook可能なCARLAビルドイメージ> \
+  --output ./dist
+```
+
+主なオプション:
+
+| オプション | 説明 |
+| --- | --- |
+| `--fbx` | 取り込むマップのfbx (必須) |
+| `--xodr` | 対応するOpenDRIVE(.xodr) |
+| `--name` | マップ名 (省略時はfbxのファイル名) |
+| `--package` | パッケージ名 (省略時はマップ名) |
+| `--image` | cook可能なCARLAビルドDockerイメージ (必須) |
+| `--output`, `-o` | 出力先 (デフォルト `./dist`) |
+| `--carla-version` | 対象CARLAバージョン (デフォルト `0.9.16`) |
+| `--carla-root` | コンテナ内のCARLAソースルート (デフォルト `/home/carla/carla`) |
+| `--use-carla-materials / --no-carla-materials` | CARLA標準マテリアル適用 |
+| `--docker-arg` | `docker run` への追加引数 (複数可、例 `--docker-arg=--gpus=all`) |
+| `--dry-run` | dockerを実行せず生成コマンドを表示 |
+
+### dry-run で中身を確認
+
+```bash
+uv run carla-asset-builder build --fbx mymap.fbx --xodr mymap.xodr \
+  --image carla-build:0.9.16 --dry-run
+```
+
+## 動作の流れ
+
+1. 引数から `Import/` レイアウト(fbx / xodr / `<package>.json`)を一時ディレクトリに生成
+2. その一時ディレクトリをコンテナに read-only マウントし、
+   コンテナ内で `make import` → `make package` を実行
+3. `Dist/` に生成された `.tar.gz` を `--output` に回収
+
+## 開発
+
+```bash
+uv run pytest
+```
+
+テストはDockerを必要としません（メタデータ生成・staging・docker引数組み立てを検証）。
+
+## 拡張
+
+新しいCARLAバージョンをサポートする場合:
+`src/carla_map_asset_builder/versions/` に `Ingestor` を継承したクラスを追加し、
+`versions/__init__.py` の `_REGISTRY` に登録します。
